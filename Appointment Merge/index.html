@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Appointment Merge Format</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; font: 14px/1.5 system-ui, "Segoe UI", sans-serif; background: #f4f5f7; color: #1c1e21; }
+  h1 { font-size: 20px; margin: 0 auto 16px; max-width: 1100px; }
+  h2 { font-size: 14px; margin: 0 0 10px; }
+  main { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  .card { background: #fff; border: 1px solid #dfe1e5; border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+  .head { display: flex; justify-content: space-between; align-items: center; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .full { grid-column: 1 / -1; }
+  .daterow { display: flex; gap: 8px; align-items: stretch; }
+  .daterow input { margin: 0; }
+  .zones { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 12px 0 8px; }
+  .zones button { padding: 6px 2px; line-height: 1.3; }
+  .zones small { display: block; font-size: 11px; opacity: .75; }
+  .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .slots button { padding: 7px 2px; font-size: 13px; }
+  .slots button.common { background: #e8f0fe; border-color: #a8c7fa; }
+  .zones button.on, .slots button.on { background: #1a73e8; border-color: #1a73e8; color: #fff; }
+  .toggle { width: 100%; margin-top: 3px; text-align: left; }
+  label { display: block; font-size: 12px; color: #555; }
+  input, select, textarea { width: 100%; padding: 8px; margin-top: 3px; border: 1px solid #c9ccd1; border-radius: 6px; font: inherit; background: #fff; color: inherit; }
+  textarea { min-height: 520px; resize: vertical; }
+  button { padding: 9px 14px; border: 1px solid #c9ccd1; border-radius: 6px; background: #fff; font: inherit; cursor: pointer; }
+  button.primary { background: #1a73e8; border-color: #1a73e8; color: #fff; }
+  button.remove { border: 0; color: #c5221f; padding: 0; background: none; font-size: 12px; }
+  .actions { display: flex; gap: 8px; margin-top: 10px; }
+  .preview { position: sticky; top: 16px; }
+  #warn { color: #b06000; font-size: 13px; margin-top: 8px; white-space: pre-line; }
+</style>
+</head>
+<body>
+<h1>Appointment Merge Format</h1>
+<main>
+  <div>
+    <div id="list"></div>
+    <button type="button" id="add">+ Add shipment</button>
+    <div class="card" style="margin-top:12px">
+      <h2>Merge details</h2>
+      <div class="grid">
+        <label>Appointment to be retained<select id="retain"></select></label>
+        <label>FC<select id="fc"></select></label>
+        <label>Final units (auto total)<input id="units" readonly></label>
+        <label>Final box count (auto total)<input id="boxes" readonly></label>
+      </div>
+    </div>
+  </div>
+  <div class="card preview">
+    <h2>Message (updates as you type)</h2>
+    <textarea id="out" readonly></textarea>
+    <div id="warn"></div>
+    <div class="actions">
+      <button type="button" class="primary" id="copy">Copy message</button>
+      <button type="button" id="reset">Clear all</button>
+    </div>
+  </div>
+</main>
+
+<template id="tpl">
+  <div class="card appt">
+    <div class="head"><h2></h2><button type="button" class="remove">Remove</button></div>
+    <div class="grid">
+      <label class="full">Appointment ID<input data-f="id" inputmode="numeric"></label>
+      <div class="full">
+        <label>Scheduled date</label>
+        <div class="daterow">
+          <input type="date" data-f="date" aria-label="Scheduled date">
+          <button type="button" data-day="0">Today</button>
+          <button type="button" data-day="1">Tomorrow</button>
+        </div>
+      </div>
+      <div class="full">
+        <label>Slot (IST)</label>
+        <input type="hidden" data-f="start">
+        <button type="button" class="toggle" aria-expanded="false"></button>
+        <div class="picker" hidden>
+          <div class="zones"></div>
+          <div class="slots"></div>
+        </div>
+      </div>
+      <label>Quantity<input type="number" min="0" data-f="qty"></label>
+      <label>No. of boxes<input type="number" min="0" data-f="box"></label>
+      <label class="full">Current FBA ID<input data-f="fba"></label>
+    </div>
+  </div>
+</template>
+
+<script>
+const $ = s => document.querySelector(s);
+const list = $('#list');
+const cards = () => [...list.children];
+const val = (card, f) => card.querySelector(`[data-f="${f}"]`).value.trim();
+
+function addAppt() {
+  const card = $('#tpl').content.firstElementChild.cloneNode(true);
+  // A new shipment starts with the previous one's date and slot; each can be changed on its own.
+  const prev = list.lastElementChild;
+  if (prev) for (const f of ['date', 'start']) card.querySelector(`[data-f="${f}"]`).value = val(prev, f);
+  setupSlot(card);
+  card.querySelector('.remove').onclick = () => { card.remove(); update(); };
+  list.appendChild(card);
+  update();
+}
+
+const pad = n => String(n).padStart(2, '0');
+
+function fmtDate(d) {
+  if (!d) return '';
+  const [y, m, day] = d.split('-');
+  const month = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m - 1];
+  return `${month} ${day}, ${y}`;
+}
+
+function fmtTime(t) {
+  if (!t) return '';
+  const [h, m] = t.split(':').map(Number);
+  return `${pad(h % 12 || 12)}:${pad(m)} ${h < 12 ? 'AM' : 'PM'} IST`;
+}
+
+function addMinutes(t, mins) {
+  const [h, m] = t.split(':').map(Number);
+  const total = (h * 60 + m + mins) % 1440;
+  return `${pad(Math.floor(total / 60))}:${pad(total % 60)}`;
+}
+
+function fmtSlot(card) {
+  const date = fmtDate(val(card, 'date'));
+  const start = val(card, 'start');
+  // Slots are 15 minutes long, so the end time is worked out from the start.
+  const time = start ? `${fmtTime(start)} - ${fmtTime(addMinutes(start, 15))}` : '';
+  return [date, time].filter(Boolean).join(', ');
+}
+
+const ZONES = [
+  { name: 'Night', range: '12–6 AM', from: 0 },
+  { name: 'Morning', range: '6 AM–12', from: 6 },
+  { name: 'Afternoon', range: '12–6 PM', from: 12 },
+  { name: 'Evening', range: '6 PM–12', from: 18 }
+];
+const EVENING = 3;
+
+// The usual dispatch window, 8:30 PM to 11:30 PM, is tinted.
+const isCommon = t => t >= '20:30' && t <= '23:30';
+
+function button(html, className, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.innerHTML = html;
+  b.className = className;
+  b.onclick = onClick;
+  return b;
+}
+
+function setupSlot(card) {
+  const q = s => card.querySelector(s);
+  const start = q('[data-f="start"]');
+  const toggle = q('.toggle');
+  const picker = q('.picker');
+  let zone = EVENING;
+
+  const label = () => start.value
+    ? `${fmtTime(start.value)} - ${fmtTime(addMinutes(start.value, 15))}  ▾`
+    : 'Select slot  ▾';
+
+  function draw() {
+    toggle.textContent = label();
+    toggle.setAttribute('aria-expanded', !picker.hidden);
+    q('.zones').replaceChildren(...ZONES.map((z, i) =>
+      button(`${z.name}<small>${z.range}</small>`, i === zone ? 'on' : '', () => { zone = i; draw(); })));
+    const times = Array.from({ length: 24 }, (_, i) => addMinutes(`${pad(ZONES[zone].from)}:00`, i * 15));
+    q('.slots').replaceChildren(...times.map(t =>
+      button(fmtTime(t).replace(' IST', ''), t === start.value ? 'on' : isCommon(t) ? 'common' : '', () => {
+        start.value = t;
+        picker.hidden = true;
+        draw();
+        update();
+      })));
+  }
+
+  toggle.onclick = () => {
+    picker.hidden = !picker.hidden;
+    if (start.value) zone = Math.floor(Number(start.value.slice(0, 2)) / 6);
+    draw();
+  };
+
+  for (const b of card.querySelectorAll('[data-day]')) b.onclick = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + Number(b.dataset.day));
+    q('[data-f="date"]').value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    update();
+  };
+
+  draw();
+}
+
+function update() {
+  const all = cards();
+  const sum = f => all.reduce((n, c) => n + (Number(val(c, f)) || 0), 0);
+  all.forEach((c, i) => {
+    c.querySelector('h2').textContent = `Appointment ${i + 1}`;
+    c.querySelector('.remove').hidden = all.length <= 2;
+  });
+
+  // Rebuild the "retained" choices, keeping the current selection (tracked by card, not by position).
+  const sel = $('#retain');
+  const chosen = sel.selectedOptions[0]?.card;
+  sel.replaceChildren(...all.map((c, i) => {
+    const o = new Option(`Appointment ${i + 1}`, i);
+    o.card = c;
+    o.selected = c === chosen;
+    return o;
+  }));
+  const retained = sel.selectedOptions[0]?.card;
+
+  $('#units').value = sum('qty');
+  $('#boxes').value = sum('box');
+
+  const blocks = all.map((c, i) => {
+    const n = i + 1;
+    return [
+      `Appointment ID${n}: ${val(c, 'id')}`,
+      `Current scheduled date${n}: ${fmtSlot(c)}`,
+      `Appointment quantity${n}: ${val(c, 'qty')}`,
+      `Current FBA ID of the appointment${n}: ${val(c, 'fba').toUpperCase()}`,
+      `No. of Boxes - ${val(c, 'box')}`
+    ].join('\n');
+  });
+
+  $('#out').value = [
+    'Hi Team,\nPlease merge the below appointments into one appointment for same day same time.',
+    ...blocks,
+    [
+      `Appt to be Retained: ${retained ? val(retained, 'id') : ''}`,
+      `Final units of retained Appt: ${sum('qty')}`,
+      `Final Box Count: ${sum('box')}`,
+      `FC : ${$('#fc').value}`
+    ].join('\n')
+  ].join('\n\n');
+
+  const warnings = [];
+  const missing = all.some(c => [...c.querySelectorAll('[data-f]')].some(i => !i.value.trim())) || !$('#fc').value;
+  if (missing) warnings.push('Some fields are still empty.');
+  const ids = all.map(c => val(c, 'id')).filter(Boolean);
+  if (new Set(ids).size < ids.length) warnings.push('An Appointment ID is entered twice.');
+  $('#warn').textContent = warnings.join('\n');
+}
+
+// FC code and state; only the code goes into the message.
+const FCS = `AMD2-GJ BLR4-KA BLR5-KA BLR7-KA BLR8-KA BOM5-MH BOM7-MH CCX1-WB CCX2-WB CJB1-TN COX1-KL
+DED1-DL DED4-HR DEL4-HR DEL5-HR DEL8-HR DEX3-DL DEX8-DL GAX1-AS HYD3-TG HYD8-TG ISK3-MH JPX1-RJ
+JPX2-RJ LKO1-UP MAA4-TN NAX1-MH PAX1-BR PNQ2-DL PNQ3-MH SBLL-KA`.split(/\s+/);
+$('#fc').replaceChildren(new Option('Select FC', ''), ...FCS.map(f => new Option(f, f.split('-')[0])));
+
+function reset() {
+  list.replaceChildren();
+  $('#fc').value = '';
+  addAppt();
+  addAppt();
+}
+
+document.addEventListener('input', update);
+$('#add').onclick = addAppt;
+$('#reset').onclick = () => { if (confirm('Clear all entered details?')) reset(); };
+$('#copy').onclick = async () => {
+  const out = $('#out');
+  try { await navigator.clipboard.writeText(out.value); }
+  catch { out.select(); document.execCommand('copy'); }
+  $('#copy').textContent = 'Copied ✓';
+  setTimeout(() => $('#copy').textContent = 'Copy message', 1500);
+};
+reset();
+</script>
+</body>
+</html>
